@@ -14,7 +14,7 @@ import {
 import { supabase } from '../lib/supabase'
 import type { NoticeState } from '../types/gearInventory'
 import { UUID_REGEX } from '../types/gearInventory'
-import type { RegisteredEmployee } from '../tabs/GearIssueTab'
+import type { RegisteredEmployee } from '../gearIssue/GearIssueTab'
 
 interface EmployeeRegisterTabProps {
   dbConnected: boolean
