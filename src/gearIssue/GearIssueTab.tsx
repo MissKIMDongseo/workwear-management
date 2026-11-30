@@ -21,6 +21,7 @@ import {
   CheckSquare,
   Square,
   Sparkles,
+  Download,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import {
@@ -127,6 +128,9 @@ const INITIAL_SAMPLE_EMPLOYEES: RegisteredEmployee[] = [
     isActive: true,
   },
 ]
+  buildEmptySizeQtyMap,
+  getKstDateString,
+} from '../types/gearInventory'
 
 interface GearIssueTabProps {
   items: ItemEntry[]
@@ -175,6 +179,21 @@ function triggerExcelCompatibleCsvDownload(filename: string, headers: string[], 
     ...rows.map((r) => r.map(escapeCsvCell).join(',')),
   ].join('\r\n')
   const blob = new Blob(['\uFEFF' + csvBody], { type: 'text/csv;charset=utf-8;' })
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = String(value ?? '')
+  if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
+    return `"${str.replace(/"/g, '""')}"`
+  }
+  return str
+}
+
+function downloadExcelCsv(filename: string, headers: string[], rows: (string | number)[][]) {
+  const csvLines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ]
+  const csvContent = '\uFEFF' + csvLines.join('\r\n')
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -223,6 +242,7 @@ export function GearIssueTab({
   const [formItemCode, setFormItemCode] = useState('')
   const [formItemName, setFormItemName] = useState('')
   const [formImageUrl, setFormImageUrl] = useState('')
+
   const [editableSizes, setEditableSizes] = useState<EditableSizeRow[]>(() =>
     buildDefaultEditableSizes('WORKWEAR')
   )
@@ -233,6 +253,10 @@ export function GearIssueTab({
   const [employeeTab, setEmployeeTab] = useState<'STATS' | 'REGISTER'>('STATS')
   const [registeredEmployees, setRegisteredEmployees] = useState<RegisteredEmployee[]>(
     INITIAL_SAMPLE_EMPLOYEES
+
+  const [sizeQtyMap, setSizeQtyMap] = useState<Record<string, number>>(() =>
+    buildEmptySizeQtyMap('WORKWEAR')
+
   )
 
   // 처리 이력 관리 모드
@@ -251,6 +275,10 @@ export function GearIssueTab({
   const [recipientSizeOverrides, setRecipientSizeOverrides] = useState<Record<string, string>>({})
   const [batchWorkplace, setBatchWorkplace] = useState<string>('ALL')
   const [batchDepartment, setBatchDepartment] = useState<string>('ALL')
+  const [txDate, setTxDate] = useState<string>(() => getKstDateString())
+  const [reason, setReason] = useState(TX_REASONS.ISSUE[0])
+  const [empNo, setEmpNo] = useState('')
+  const [empName, setEmpName] = useState('')
   const [qty, setQty] = useState<number>(1)
   const [statusNote, setStatusNote] = useState('지급완료')
   const [memo, setMemo] = useState('')
@@ -382,6 +410,7 @@ export function GearIssueTab({
     setEditableSizes(buildDefaultEditableSizes(cat))
     setNewSizeLabel('')
     setNewSizeOrder('')
+    setSizeQtyMap(buildEmptySizeQtyMap(cat))
   }, [])
 
   // 부모에서 지급·입고 등록 완료 신호가 오면 입력칸 초기화
@@ -394,6 +423,8 @@ export function GearIssueTab({
     setEmpDept('')
     setSelectedEmpNos([])
     setRecipientSizeOverrides({})
+    setEmpNo('')
+    setEmpName('')
     setQty(1)
     setMemo('')
   }, [txResetSignal])
@@ -696,6 +727,10 @@ export function GearIssueTab({
     onNotice({
       ok: true,
       msg: `'${item.itemName}' 수정 모드입니다. 품목 정보, 사이즈별 재고, 개별 사이즈 추가/삭제 후 [수정 저장]을 눌러주세요.`,
+    setShowItemManager(true)
+    onNotice({
+      ok: true,
+      msg: `'${item.itemName}' 수정 모드로 전환되었습니다. 상단 강조 박스에서 수정 후 [수정 저장]을 눌러주세요.`,
     })
   }
 
@@ -765,6 +800,13 @@ export function GearIssueTab({
     }
     setEditableSizes((prev) => prev.filter((_, idx) => idx !== index))
     onNotice({ ok: true, msg: `'${target.sizeLabel}' 사이즈가 목록에서 제거되었습니다.` })
+      setSizeQtyMap(buildEmptySizeQtyMap(nextCat))
+    }
+  }
+
+  const handleSizeQtyChange = (sizeLabel: string, rawVal: string) => {
+    const parsed = Math.max(0, Math.floor(Number(rawVal) || 0))
+    setSizeQtyMap((prev) => ({ ...prev, [sizeLabel]: parsed }))
   }
 
   const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -797,6 +839,17 @@ export function GearIssueTab({
       imageUrl: item.imageUrl,
     })
   }
+
+  const selectedItem = useMemo(
+    () => items.find((i) => i.id === selectedItemId) ?? items[0],
+    [items, selectedItemId]
+  )
+
+  const currentStockCell = useMemo(
+    () =>
+      selectedItem?.stocks.find((s) => s.sizeLabel === selectedSize) ?? selectedItem?.stocks[0],
+    [selectedItem, selectedSize]
+  )
 
   // 작업복 / 안전화 분류 필터 적용
   const categoryFilteredItems = useMemo(
@@ -857,6 +910,23 @@ export function GearIssueTab({
             item.unit,
             s.sizeLabel,
             s.availableQty,
+  // 품목 · 사이즈별 재고 현황표 — 0재고 제외 엑셀 내려받기
+  const handleDownloadNonZeroStockExcel = () => {
+    const headers = ['분류', '품목코드', '품목명', '사이즈', '가용재고', '단위']
+    const rows: (string | number)[][] = []
+
+    for (const item of visibleItems) {
+      const catLabel = item.category === 'WORKWEAR' ? '작업복' : '안전화'
+      const sortedStocks = [...item.stocks].sort((a, b) => a.sizeOrder - b.sizeOrder)
+      for (const cell of sortedStocks) {
+        if (cell.availableQty > 0) {
+          rows.push([
+            catLabel,
+            item.itemCode,
+            item.itemName,
+            cell.sizeLabel,
+            cell.availableQty,
+            item.unit,
           ])
         }
       }
@@ -901,6 +971,60 @@ export function GearIssueTab({
     onNotice({
       ok: true,
       msg: `최근 처리 이력 ${exportRows.length}건을 다운로드했습니다.`,
+
+    if (rows.length === 0) {
+      onNotice({
+        ok: false,
+        msg: '현재 조건에서 가용재고가 0보다 큰 품목·사이즈 데이터가 없습니다.',
+      })
+      return
+    }
+
+    const today = getKstDateString()
+    const catName = categoryFilter === 'WORKWEAR' ? '작업복' : '안전화'
+    downloadExcelCsv(`재고현황_${catName}_0재고제외_${today}.csv`, headers, rows)
+    onNotice({
+      ok: true,
+      msg: `0재고 제외 재고 현황 (${rows.length}건) 엑셀 파일을 내려받았습니다.`,
+    })
+  }
+
+  // 최근 처리 이력 — 엑셀 내려받기 (날짜, 사원이름, 사원번호, 품목, 수량, 비고)
+  const handleDownloadRecentTxExcel = () => {
+    if (txs.length === 0) {
+      onNotice({
+        ok: false,
+        msg: '내려받을 최근 처리 이력이 없습니다.',
+      })
+      return
+    }
+
+    const headers = ['날짜', '사원이름', '사원번호', '품목', '수량', '비고']
+    const rows: (string | number)[][] = txs.map((t) => {
+      const typeLabel = t.txType === 'ISSUE' ? '지급' : '입고'
+      const itemWithSize = t.sizeLabel ? `${t.itemName} (${t.sizeLabel})` : t.itemName
+      const noteParts = [
+        `[${typeLabel}]`,
+        t.reason,
+        t.statusNote && t.statusNote !== t.reason ? t.statusNote : '',
+        t.memo ? `메모: ${t.memo}` : '',
+      ].filter(Boolean)
+
+      return [
+        getKstDateString(t.txDate),
+        t.empName || '-',
+        t.empNo || '-',
+        itemWithSize,
+        t.qty,
+        noteParts.join(' / '),
+      ]
+    })
+
+    const today = getKstDateString()
+    downloadExcelCsv(`최근처리이력_${today}.csv`, headers, rows)
+    onNotice({
+      ok: true,
+      msg: `최근 처리 이력 (${rows.length}건) 엑셀 파일을 내려받았습니다.`,
     })
   }
 
@@ -998,6 +1122,17 @@ export function GearIssueTab({
     e.preventDefault()
     onNotice(null)
 
+    const trimmedEmpNo = empNo.trim()
+    const trimmedEmpName = empName.trim()
+
+    if (!trimmedEmpNo || !trimmedEmpName) {
+      onNotice({
+        ok: false,
+        msg: '지급 · 입고 등록 시 사원번호와 사원명을 모두 입력해 주세요. (등록 잠금)',
+      })
+      return
+    }
+
     if (!selectedItem || !currentStockCell) {
       onNotice({
         ok: false,
@@ -1074,6 +1209,14 @@ export function GearIssueTab({
           issueTargetMode === 'MULTI'
             ? '다중 지급할 사원을 1명 이상 체크해 주세요.'
             : '일괄 지급할 공장 또는 부서를 선택해 주세요.',
+      onNotice({ ok: false, msg: '수량은 1 이상이어야 합니다.' })
+      return
+    }
+
+    if (txType === 'ISSUE' && currentStockCell.availableQty < qty) {
+      onNotice({
+        ok: false,
+        msg: `가용 재고가 부족합니다. (${selectedItem.itemName} ${selectedSize} 현재 ${currentStockCell.availableQty}${selectedItem.unit})`,
       })
       return
     }
@@ -1111,12 +1254,21 @@ export function GearIssueTab({
           ? `${primaryEmp.empName} 외 ${effectiveRecipients.length - 1}명`
           : primaryEmp.empName,
       recipients: effectiveRecipients,
+    const normalizedDate = getKstDateString(txDate)
+    const nextQuantities = computeNextStockQty(currentStockCell, qty, txType)
+    onRequestConfirmTx({
+      txType,
+      txDate: normalizedDate,
+      empNo: trimmedEmpNo,
+      empName: trimmedEmpName,
       item: selectedItem,
       stockCell: currentStockCell,
       qty,
       reason,
       statusNote: statusNote.trim() || '지급완료',
       memo: mergedMemo,
+      statusNote: statusNote.trim() || '처리완료',
+      memo: memo.trim(),
       nextQuantities,
     })
   }
@@ -1153,6 +1305,7 @@ export function GearIssueTab({
         : formSubGroup === 'MODEL'
           ? 'EXTRA'
           : formSubGroup
+    const resolvedGroup: SubGroupKey = formCategory === 'SAFETY_SHOE' ? 'MODEL' : formSubGroup
     const resolvedCode = formItemCode.trim() || trimmedName.toUpperCase()
     const resolvedUnit = formCategory === 'WORKWEAR' ? '벌' : '켤레'
     const resolvedImageUrl = formImageUrl.trim() || null
@@ -1255,6 +1408,10 @@ export function GearIssueTab({
           onNotice({
             ok: false,
             msg: `품목 및 사이즈 재고 수정 DB 오류: ${err?.message ?? '확인 필요'}`,
+        } catch (err: any) {
+          onNotice({
+            ok: false,
+            msg: `품목 수정 DB 오류: ${err?.message ?? '확인 필요'}`,
           })
           return
         }
@@ -1290,6 +1447,7 @@ export function GearIssueTab({
       onNotice({
         ok: true,
         msg: `수정 완료: '${trimmedName}' (${resolvedCode}) 품목 정보와 사이즈별 재고(${nextStocks.length}개 사이즈)가 저장되었습니다.`,
+        msg: `수정 완료: '${trimmedName}' (${resolvedCode}) 품목 정보가 저장되었습니다.`,
       })
       return
     }
@@ -1305,6 +1463,21 @@ export function GearIssueTab({
       repairQty: s.repairQty,
       disposedQty: s.disposedQty,
       minQty: s.minQty,
+    // 신규 등록 (사이즈별 초기재고 개별 적용)
+    const baseSizes = formCategory === 'WORKWEAR' ? WORKWEAR_SIZES : SHOE_SIZES
+    const totalInitQty = baseSizes.reduce(
+      (sum, s) => sum + Math.max(0, Number(sizeQtyMap[s.label] ?? 0)),
+      0
+    )
+
+    let createdId = `custom-${Date.now()}`
+    let stocksWithIds: StockCell[] = baseSizes.map((s) => ({
+      sizeLabel: s.label,
+      sizeOrder: s.order,
+      availableQty: Math.max(0, Number(sizeQtyMap[s.label] ?? 0)),
+      repairQty: 0,
+      disposedQty: 0,
+      minQty: 3,
     }))
 
     if (dbConnected) {
@@ -1336,6 +1509,14 @@ export function GearIssueTab({
             repair_qty: s.repairQty,
             disposed_qty: s.disposedQty,
             min_qty: s.minQty,
+          const stockPayload = baseSizes.map((s) => ({
+            item_id: createdId,
+            size_label: s.label,
+            size_order: s.order,
+            available_qty: Math.max(0, Number(sizeQtyMap[s.label] ?? 0)),
+            repair_qty: 0,
+            disposed_qty: 0,
+            min_qty: 3,
           }))
 
           const { data: insertedStocks, error: stockErr } = await supabase
@@ -1394,6 +1575,12 @@ export function GearIssueTab({
     })
   }
 
+      msg: `등록 완료: '${created.itemName}' (초기 총 ${totalInitQty}${created.unit})이(가) 추가되었습니다.`,
+    })
+  }
+
+  const activeSizeList = formCategory === 'WORKWEAR' ? WORKWEAR_SIZES : SHOE_SIZES
+
   return (
     <div className="space-y-5">
       {/* 품목 등록 · 수정 · 삭제 관리 패널 */}
@@ -1439,6 +1626,10 @@ export function GearIssueTab({
                     + 신규 품목 등록 — 사이즈별 초기재고와 개별 사이즈 추가/삭제, 제품 사진을
                     입력합니다.
                   </span>
+                    ✎ 등록 품목 수정 — 선택한 품목의 정보와 제품 사진을 수정합니다.
+                  </span>
+                ) : (
+                  <span>+ 신규 품목 등록 — 사이즈별 초기재고와 제품 사진을 입력합니다.</span>
                 )}
               </div>
               {editingItemId && (
@@ -1480,6 +1671,16 @@ export function GearIssueTab({
                     <option value="EXTRA">작업복 (기타품목)</option>
                   </select>
                 )}
+                <select
+                  value={formCategory === 'SAFETY_SHOE' ? 'MODEL' : formSubGroup}
+                  disabled={formCategory === 'SAFETY_SHOE'}
+                  onChange={(e) => setFormSubGroup(e.target.value as SubGroupKey)}
+                  className={`${inputClass} disabled:opacity-60`}
+                >
+                  <option value="BASIC">작업복 (기본지급)</option>
+                  <option value="EXTRA">작업복 (기타품목)</option>
+                  <option value="MODEL">안전화 (모델별)</option>
+                </select>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -1667,6 +1868,37 @@ export function GearIssueTab({
                 ))}
               </div>
             </div>
+=======
+            {/* 신규 등록 시 사이즈별 초기재고 개별 입력 그리드 */}
+            {!editingItemId && (
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <div className="mb-2.5">
+                  <span className="text-xs font-semibold text-slate-800">
+                    사이즈별 초기재고 ({formCategory === 'WORKWEAR' ? '작업복 · 벌' : '안전화 · 켤레'})
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-7 lg:grid-cols-8">
+                  {activeSizeList.map((sz) => (
+                    <div
+                      key={sz.label}
+                      className="rounded-lg border border-slate-200 bg-slate-50/70 p-2"
+                    >
+                      <label className="mb-1 block truncate text-[11px] font-semibold text-slate-700">
+                        {sz.label}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={sizeQtyMap[sz.label] ?? 0}
+                        onChange={(e) => handleSizeQtyChange(sz.label, e.target.value)}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-xs font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </form>
 
           {/* 등록된 품목 목록 (썸네일 클릭 팝업 / 수정 / 삭제) */}
@@ -1771,6 +2003,11 @@ export function GearIssueTab({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-slate-900">품목 · 사이즈별 재고 현황표</h2>
           <div className="flex flex-wrap items-center gap-2.5">
+      {/* 품목 · 사이즈별 재고 현황표 (작업복 / 안전화 분리 + 헤더 우측 품목 관리 & 0재고 제외 내려받기 버튼) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-slate-900">품목 · 사이즈별 재고 현황표</h2>
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-slate-500">
               표시 품목 {visibleItems.length}종 ·{' '}
               {hideZeroStock
@@ -1789,6 +2026,18 @@ export function GearIssueTab({
         </div>
 
         {/* 작업복 / 안전화 필터 + 품목 선택 + 검색어 + 0 재고 보기/숨기기 토글 + 재고 0 제외 엑셀 */}
+            <button
+              type="button"
+              onClick={handleDownloadNonZeroStockExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100"
+            >
+              <Download className="h-3.5 w-3.5" />
+              0재고 제외 내려받기
+            </button>
+          </div>
+        </div>
+
+        {/* 작업복 / 안전화 필터 + 품목 선택 + 검색어 + 0 재고 보기/숨기기 토글 */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -1885,6 +2134,25 @@ export function GearIssueTab({
               재고 0인 항목 제외 엑셀
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setHideZeroStock((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+              hideZeroStock
+                ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+          >
+            {hideZeroStock ? (
+              <>
+                <Eye className="h-3.5 w-3.5 text-blue-600" />0 재고 보기
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3.5 w-3.5 text-amber-700" />0 재고 숨기기
+              </>
+            )}
+          </button>
         </div>
 
         {/* 가로 스크롤 + 왼쪽 사이즈 열 고정 */}
@@ -2003,6 +2271,7 @@ export function GearIssueTab({
       </section>
 
       {/* 하단: 지급/입고 등록(파스텔 톤 구분) + 사원별 지급 빈도 집계/사원등록 탭 */}
+      {/* 하단: 지급/입고 등록(파스텔 톤 구분) + 사원별 지급 빈도 집계 및 처리 이력 */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <form
           onSubmit={handleTxFormSubmit}
@@ -2485,6 +2754,39 @@ export function GearIssueTab({
                   선택 초기화
                 </button>
               )}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                처리 일자 (KST)
+              </label>
+              <input
+                type="date"
+                value={txDate}
+                onChange={(e) => setTxDate(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">사원번호 *</label>
+              <input
+                type="text"
+                required
+                placeholder="예: EMP-105"
+                value={empNo}
+                onChange={(e) => setEmpNo(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">사원명 *</label>
+              <input
+                type="text"
+                required
+                placeholder="예: 홍길동"
+                value={empName}
+                onChange={(e) => setEmpName(e.target.value)}
+                className={inputClass}
+              />
             </div>
           </div>
 
@@ -2549,6 +2851,7 @@ export function GearIssueTab({
                     </button>
                   )}
               </div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">사이즈</label>
               <select
                 value={selectedSize}
                 onChange={(e) => setSelectedSize(e.target.value)}
@@ -2571,6 +2874,7 @@ export function GearIssueTab({
                   ? `1인당 수량 (합계 ${totalRequiredQty})`
                   : '수량'}
               </label>
+              <label className="mb-1 block text-xs font-medium text-slate-700">수량</label>
               <input
                 type="number"
                 min={1}
@@ -2888,6 +3192,224 @@ export function GearIssueTab({
               </div>
             </>
           )}
+          </button>
+        </form>
+
+        {/* 사원별 지급 빈도 집계 및 최근 처리 이력 */}
+        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:col-span-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-emerald-600" />
+              <h2 className="text-sm font-bold text-slate-900">사원별 지급 빈도 집계</h2>
+            </div>
+            <input
+              type="text"
+              placeholder="사원명 또는 사원번호 검색"
+              value={empSearch}
+              onChange={(e) => setEmpSearch(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="px-3 py-2">사원번호</th>
+                  <th className="px-3 py-2">사원명</th>
+                  <th className="px-3 py-2 text-right">지급 횟수</th>
+                  <th className="px-3 py-2 text-right">총 수량</th>
+                  <th className="px-3 py-2 text-right">최근일(KST)</th>
+                  <th className="px-3 py-2 text-right">상세</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white">
+                {employeeStats.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
+                      집계된 사원 이력이 없습니다. (0건)
+                    </td>
+                  </tr>
+                ) : (
+                  employeeStats.map((row) => {
+                    const isExpanded = selectedEmpStatKey === row.key
+                    return (
+                      <tr
+                        key={row.key}
+                        onClick={() =>
+                          setSelectedEmpStatKey((prev) => (prev === row.key ? null : row.key))
+                        }
+                        className={`cursor-pointer transition ${
+                          isExpanded ? 'bg-blue-50/80' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="px-3 py-2 font-mono text-slate-700">{row.empNo}</td>
+                        <td className="px-3 py-2 font-semibold text-slate-900">{row.empName}</td>
+                        <td className="px-3 py-2 text-right font-bold text-blue-600">
+                          {row.issueCount}회
+                        </td>
+                        <td className="px-3 py-2 text-right font-medium text-emerald-700">
+                          {row.totalQty}개
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-500">
+                          {row.lastDate ? getKstDateString(row.lastDate) : '-'}
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-500">
+                          <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-blue-700">
+                            {isExpanded ? (
+                              <>
+                                닫기 <ChevronUp className="h-3.5 w-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                보기 <ChevronDown className="h-3.5 w-3.5" />
+                              </>
+                            )}
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 선택한 사원의 지급 상세 내역 */}
+          {selectedEmployeeStat && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-xs">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="font-bold text-slate-900">
+                  {selectedEmployeeStat.empName} ({selectedEmployeeStat.empNo}) 지급 상세 내역 · 총{' '}
+                  {selectedEmployeeStat.issueCount}회 / {selectedEmployeeStat.totalQty}개
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEmpStatKey(null)}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  닫기
+                </button>
+              </div>
+
+              <ul className="max-h-40 space-y-1.5 overflow-y-auto">
+                {selectedEmployeeStat.details.map((detail) => (
+                  <li
+                    key={detail.id}
+                    className="rounded-lg border border-blue-100 bg-white px-3 py-2 text-slate-800"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <div>
+                        <span className="mr-2 font-mono text-[11px] text-slate-500">
+                          {detail.txDate}
+                        </span>
+                        <span className="font-semibold text-slate-900">{detail.itemName}</span>
+                        <span className="mx-1.5 text-slate-400">·</span>
+                        <span>{detail.sizeLabel}</span>
+                        <span className="mx-1.5 text-slate-400">·</span>
+                        <span className="font-bold text-blue-700">{detail.qty}개</span>
+                      </div>
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                        {detail.reason}
+                      </span>
+                    </div>
+                    {detail.memo && (
+                      <div className="mt-1 text-[11px] font-medium text-amber-800">
+                        메모: {detail.memo}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-700">
+                최근 처리 이력 ({txs.length}건)
+              </h3>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadRecentTxExcel}
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <Download className="h-3 w-3" />
+                  엑셀 내려받기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTxManageMode((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                    txManageMode
+                      ? 'border-rose-300 bg-rose-50 text-rose-700'
+                      : 'border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Settings2 className="h-3 w-3" />
+                  (관리)
+                </button>
+              </div>
+            </div>
+
+            <ul className="max-h-44 space-y-1.5 overflow-y-auto text-xs">
+              {txs.length === 0 ? (
+                <li className="rounded-lg border border-dashed border-slate-200 py-4 text-center text-slate-400">
+                  등록된 처리 이력이 없습니다. (0건)
+                </li>
+              ) : (
+                txs.map((t) => (
+                  <li
+                    key={t.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+                  >
+                    <div className="space-y-0.5 text-slate-800">
+                      <div>
+                        <span className="mr-2 font-mono text-[11px] text-slate-500">
+                          {getKstDateString(t.txDate)}
+                        </span>
+                        <span className="font-semibold text-slate-900">
+                          {t.empName || '-'} {t.empNo ? `(${t.empNo})` : ''}
+                        </span>
+                        <span className="mx-1.5 text-slate-400">/</span>
+                        <span>
+                          {t.itemName} · {t.sizeLabel} · {t.qty}개
+                        </span>
+                        <span className="ml-2 text-[11px] text-slate-500">[{t.reason}]</span>
+                      </div>
+                      {t.memo && (
+                        <div className="text-[11px] font-medium text-amber-800">
+                          메모: {t.memo}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                          t.txType === 'ISSUE'
+                            ? 'bg-sky-100 text-sky-800'
+                            : 'bg-teal-100 text-teal-800'
+                        }`}
+                      >
+                        {t.txType === 'ISSUE' ? '지급' : '입고'}
+                      </span>
+                      {txManageMode && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteTx(t)}
+                          className="inline-flex items-center gap-0.5 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          삭제
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))
+              )}
+            </ul>
+          </div>
         </div>
       </div>
     </div>
