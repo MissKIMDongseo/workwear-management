@@ -194,7 +194,7 @@ export function GearIssueTab({
   items,
   setItems,
   txs,
-  setTxs,
+  setTxs: _setTxs,
   dbConnected,
   selectedItemId,
   setSelectedItemId,
@@ -269,6 +269,22 @@ export function GearIssueTab({
     [selectedItem, selectedSize]
   )
 
+  const resolveItemCategory = useCallback(
+    (tx: TxRecord): CategoryKey | undefined => {
+      if (tx.itemId) {
+        const byId = items.find((i) => i.id === tx.itemId)
+        if (byId) return byId.category
+      }
+      const cleanName = tx.itemName.trim().toLowerCase()
+      if (cleanName) {
+        const byName = items.find((i) => i.itemName.trim().toLowerCase() === cleanName)
+        if (byName) return byName.category
+      }
+      return undefined
+    },
+    [items]
+  )
+
   // 사번별 최근 지급(ISSUE) 사이즈 맵 (현재 선택 품목 우선, 없으면 같은 분류의 최근 지급 사이즈)
   const latestIssuedSizeByEmpNo = useMemo(() => {
     const exactItemMap = new Map<string, { date: string; sizeLabel: string }>()
@@ -297,7 +313,8 @@ export function GearIssueTab({
         }
       }
 
-      if (selectedItem && t.category === selectedItem.category) {
+      const txCategory = resolveItemCategory(t)
+      if (selectedItem && txCategory === selectedItem.category) {
         const prevCat = categoryMap.get(cleanEmpNo)
         if (!prevCat || kstDate >= prevCat.date) {
           categoryMap.set(cleanEmpNo, { date: kstDate, sizeLabel: cleanSize })
@@ -316,7 +333,7 @@ export function GearIssueTab({
       }
     }
     return result
-  }, [txs, selectedItem])
+  }, [txs, selectedItem, resolveItemCategory])
 
   // Supabase public.employees 테이블에서 사원 목록 조회
   useEffect(() => {
@@ -494,17 +511,15 @@ export function GearIssueTab({
     [recipientSizeOverrides, latestIssuedSizeByEmpNo, selectedSize, selectedItem]
   )
 
-  // 현재 지급/입고 대상 사원 목록 계산 (사원별 사이즈 포함)
+  // 현재 지급/입고 대상 사원 목록 계산
   const effectiveRecipients = useMemo<TxRecipient[]>(() => {
     if (txType === 'INBOUND' || issueTargetMode === 'SINGLE') {
       if (!empNo.trim() || !empName.trim()) return []
-      const cleanNo = empNo.trim()
       return [
         {
-          empNo: cleanNo,
+          empNo: empNo.trim(),
           empName: empName.trim(),
           department: empDept.trim(),
-          sizeLabel: selectedSize || selectedItem?.stocks[0]?.sizeLabel || '',
         },
       ]
     }
@@ -513,42 +528,22 @@ export function GearIssueTab({
       const pickedSet = new Set(selectedEmpNos.map((no) => no.trim()).filter(Boolean))
       return activeEmployees
         .filter((emp) => pickedSet.has(emp.empNo.trim()))
-        .map((emp) => {
-          const cleanNo = emp.empNo.trim()
-          return {
-            empNo: cleanNo,
-            empName: emp.empName,
-            department: emp.department,
-            workplace: emp.workplace,
-            sizeLabel: resolveRecipientSize(cleanNo),
-          }
-        })
+        .map((emp) => ({
+          empNo: emp.empNo.trim(),
+          empName: emp.empName,
+          department: emp.department,
+          workplace: emp.workplace,
+        }))
     }
 
     // issueTargetMode === 'GROUP' (공장·부서 일괄)
-    return groupMatchedEmployees.map((emp) => {
-      const cleanNo = emp.empNo.trim()
-      return {
-        empNo: cleanNo,
-        empName: emp.empName,
-        department: emp.department,
-        workplace: emp.workplace,
-        sizeLabel: resolveRecipientSize(cleanNo),
-      }
-    })
-  }, [
-    txType,
-    issueTargetMode,
-    empNo,
-    empName,
-    empDept,
-    selectedEmpNos,
-    activeEmployees,
-    groupMatchedEmployees,
-    resolveRecipientSize,
-    selectedSize,
-    selectedItem,
-  ])
+    return groupMatchedEmployees.map((emp) => ({
+      empNo: emp.empNo.trim(),
+      empName: emp.empName,
+      department: emp.department,
+      workplace: emp.workplace,
+    }))
+  }, [txType, issueTargetMode, empNo, empName, empDept, selectedEmpNos, activeEmployees, groupMatchedEmployees])
 
   const totalRequiredQty = useMemo(() => {
     const safeUnitQty = Math.max(1, Number(qty) || 1)
@@ -563,12 +558,12 @@ export function GearIssueTab({
     const map = new Map<string, number>()
     const safeUnitQty = Math.max(1, Number(qty) || 1)
     for (const rec of effectiveRecipients) {
-      const sz = (rec.sizeLabel || selectedSize || '').trim()
+      const sz = (resolveRecipientSize(rec.empNo.trim()) || selectedSize || '').trim()
       if (!sz) continue
       map.set(sz, (map.get(sz) ?? 0) + safeUnitQty)
     }
     return map
-  }, [effectiveRecipients, qty, selectedSize])
+  }, [effectiveRecipients, qty, selectedSize, resolveRecipientSize])
 
   const handleSetRecipientSize = (cleanEmpNo: string, nextSizeLabel: string) => {
     setRecipientSizeOverrides((prev) => ({
@@ -974,7 +969,12 @@ export function GearIssueTab({
       setIssueTargetMode('SINGLE')
       setSelectedEmpNos([])
       setRecipientSizeOverrides({})
-      if (empNo && !isManagementJobGroup(registeredEmployees.find((e) => e.empNo.trim() === empNo.trim())?.jobGroup)) {
+      if (
+        empNo &&
+        !isManagementJobGroup(
+          registeredEmployees.find((e) => e.empNo.trim() === empNo.trim())?.jobGroup
+        )
+      ) {
         setEmpNo('')
         setEmpName('')
         setEmpDept('')
@@ -1052,7 +1052,6 @@ export function GearIssueTab({
             empNo: trimmedEmpNo,
             empName: trimmedEmpName,
             department: empDept,
-            sizeLabel: currentStockCell.sizeLabel,
           },
         ],
         item: selectedItem,
@@ -2379,18 +2378,20 @@ export function GearIssueTab({
                       </div>
                       <ul className="divide-y divide-sky-100 rounded-md border border-sky-100 bg-white text-xs">
                         {effectiveRecipients.map((rec) => {
+                          const cleanRecNo = rec.empNo.trim()
+                          const assignedSize = resolveRecipientSize(cleanRecNo)
                           const fromHist = Boolean(
-                            latestIssuedSizeByEmpNo.get(rec.empNo)?.fromHistory
+                            latestIssuedSizeByEmpNo.get(cleanRecNo)?.fromHistory
                           )
-                          const hasOverride = Boolean(recipientSizeOverrides[rec.empNo])
+                          const hasOverride = Boolean(recipientSizeOverrides[cleanRecNo])
                           return (
                             <li
-                              key={rec.empNo}
+                              key={cleanRecNo}
                               className="flex items-center justify-between gap-2 px-2.5 py-1.5"
                             >
                               <div className="flex min-w-0 items-center gap-1.5">
                                 <span className="font-mono text-[11px] text-slate-600">
-                                  {rec.empNo}
+                                  {cleanRecNo}
                                 </span>
                                 <span className="font-semibold text-slate-900">
                                   {rec.empName}
@@ -2408,8 +2409,8 @@ export function GearIssueTab({
                               </div>
 
                               <select
-                                value={rec.sizeLabel ?? ''}
-                                onChange={(e) => handleSetRecipientSize(rec.empNo, e.target.value)}
+                                value={assignedSize}
+                                onChange={(e) => handleSetRecipientSize(cleanRecNo, e.target.value)}
                                 className="h-6 shrink-0 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-semibold text-slate-800 focus:border-sky-500 focus:outline-none"
                               >
                                 {(selectedItem?.stocks ?? []).map((s) => (

@@ -867,9 +867,19 @@ export function GearIssueTab({
 
   // 최근 처리 이력 엑셀 다운로드
   const handleExportTransactionsExcel = () => {
+    const empByNo = new Map<string, RegisteredEmployee>()
+    for (const emp of registeredEmployees) {
+      const cleanNo = emp.empNo.trim()
+      if (cleanNo && !empByNo.has(cleanNo)) {
+        empByNo.set(cleanNo, emp)
+      }
+    }
+
     const headers = [
       '처리일자(KST)',
       '구분',
+      '사업장',
+      '부서',
       '사원번호',
       '사원명',
       '품목명',
@@ -879,18 +889,26 @@ export function GearIssueTab({
       '상태',
       '메모',
     ]
-    const exportRows = txs.map((t) => [
-      getKstDateString(t.txDate),
-      t.txType === 'ISSUE' ? '지급' : '입고',
-      t.empNo,
-      t.empName,
-      t.itemName,
-      t.sizeLabel,
-      t.qty,
-      t.reason,
-      t.statusNote ?? '',
-      t.memo ?? '',
-    ])
+    const exportRows = txs.map((t) => {
+      const matchedEmp = empByNo.get(t.empNo.trim())
+      const workplace = matchedEmp?.workplace?.trim() || (t as any).workplace?.trim() || ''
+      const department = matchedEmp?.department?.trim() || (t as any).department?.trim() || ''
+
+      return [
+        getKstDateString(t.txDate),
+        t.txType === 'ISSUE' ? '지급' : '입고',
+        workplace,
+        department,
+        t.empNo,
+        t.empName,
+        t.itemName,
+        t.sizeLabel,
+        t.qty,
+        t.reason,
+        t.statusNote ?? '',
+        t.memo ?? '',
+      ]
+    })
     const dateStr = getKstDateString()
     triggerExcelCompatibleCsvDownload(`지급입고_처리이력_${dateStr}.csv`, headers, exportRows)
     onNotice({
@@ -1036,11 +1054,7 @@ export function GearIssueTab({
 
       const normalizedDate = getKstDateString(txDate)
       const nextQuantities = computeNextStockQty(currentStockCell, qty, txType)
-      const mergedMemo = empDept
-        ? memo.trim()
-          ? `[${empDept}] ${memo.trim()}`
-          : `[${empDept}]`
-        : memo.trim()
+      const cleanedMemo = memo.trim()
 
       onRequestConfirmTx({
         txType,
@@ -1059,7 +1073,7 @@ export function GearIssueTab({
         qty,
         reason,
         statusNote: statusNote.trim() || '처리완료',
-        memo: mergedMemo,
+        memo: cleanedMemo,
         nextQuantities,
       })
       return
