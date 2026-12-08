@@ -70,6 +70,11 @@ export interface RegisteredEmployee {
 
 type IssueTargetMode = 'SINGLE' | 'MULTI' | 'GROUP'
 
+const LOSS_EMP_NO = 'LOSS'
+const LOSS_EMP_NAME = '분실'
+const INBOUND_TARGET_WORKPLACE = '당진1공장'
+const INBOUND_TARGET_DEPARTMENT = '안전경영팀'
+
 // 사원등록 기능 연동 전 테스트용 기본 샘플 데이터 (동명이인 '홍길동' 포함)
 const INITIAL_SAMPLE_EMPLOYEES: RegisteredEmployee[] = [
   {
@@ -237,6 +242,11 @@ export function GearIssueTab({
 
   // 처리 이력 관리 모드
   const [txManageMode, setTxManageMode] = useState(false)
+
+  const issueReasonOptions = useMemo(
+    () => Array.from(new Set([...TX_REASONS.ISSUE, LOSS_EMP_NAME])),
+    []
+  )
 
   // 지급 · 입고 폼 상태 (한국 시간 기준 오늘 날짜)
   const [txType, setTxType] = useState<TxTypeKey>('ISSUE')
@@ -472,12 +482,17 @@ export function GearIssueTab({
     })
   }, [activeEmployees, batchWorkplace, batchDepartment])
 
-  // 재직 사원 대상 검색 (입고 모드 시 관리직만 표시 + 즐겨찾기 상단 정렬)
+  // 재직 사원 대상 검색 (입고 모드 시 당진1공장 & 안전경영팀 관리직만 표시 + 즐겨찾기 상단 정렬)
   const filteredEmployeeCandidates = useMemo(() => {
     const q = empKeyword.trim().toLowerCase()
     const roleFiltered =
       txType === 'INBOUND'
-        ? activeEmployees.filter((emp) => isManagementJobGroup(emp.jobGroup))
+        ? activeEmployees.filter(
+            (emp) =>
+              isManagementJobGroup(emp.jobGroup) &&
+              emp.workplace.trim() === INBOUND_TARGET_WORKPLACE &&
+              emp.department.trim() === INBOUND_TARGET_DEPARTMENT
+          )
         : activeEmployees
 
     const base = !q
@@ -899,7 +914,7 @@ export function GearIssueTab({
         t.txType === 'ISSUE' ? '지급' : '입고',
         workplace,
         department,
-        t.empNo,
+        t.empNo === LOSS_EMP_NO ? '' : t.empNo,
         t.empName,
         t.itemName,
         t.sizeLabel,
@@ -925,7 +940,7 @@ export function GearIssueTab({
       if (t.txType !== 'ISSUE') continue
       const cleanNo = t.empNo.trim()
       const cleanName = t.empName.trim()
-      if (!cleanNo || !cleanName) continue
+      if (!cleanNo || !cleanName || cleanNo === LOSS_EMP_NO) continue
 
       const key = `${cleanNo.toLowerCase()}::${cleanName.toLowerCase()}`
       const kstTxDate = getKstDateString(t.txDate)
@@ -989,9 +1004,15 @@ export function GearIssueTab({
       setRecipientSizeOverrides({})
       if (
         empNo &&
-        !isManagementJobGroup(
-          registeredEmployees.find((e) => e.empNo.trim() === empNo.trim())?.jobGroup
-        )
+        (() => {
+          const matched = registeredEmployees.find((e) => e.empNo.trim() === empNo.trim())
+          return (
+            !matched ||
+            !isManagementJobGroup(matched.jobGroup) ||
+            matched.workplace.trim() !== INBOUND_TARGET_WORKPLACE ||
+            matched.department.trim() !== INBOUND_TARGET_DEPARTMENT
+          )
+        })()
       ) {
         setEmpNo('')
         setEmpName('')
@@ -1030,8 +1051,9 @@ export function GearIssueTab({
 
     // 입고 또는 지급 단일 선택
     if (txType === 'INBOUND' || issueTargetMode === 'SINGLE') {
-      const trimmedEmpNo = empNo.trim()
-      const trimmedEmpName = empName.trim()
+      const isLossSingleIssue = txType === 'ISSUE' && reason === LOSS_EMP_NAME
+      const trimmedEmpNo = empNo.trim() || (isLossSingleIssue ? LOSS_EMP_NO : '')
+      const trimmedEmpName = empName.trim() || (isLossSingleIssue ? LOSS_EMP_NAME : '')
 
       if (!trimmedEmpNo || !trimmedEmpName) {
         onNotice({
@@ -1065,7 +1087,7 @@ export function GearIssueTab({
           {
             empNo: trimmedEmpNo,
             empName: trimmedEmpName,
-            department: empDept,
+            department: isLossSingleIssue ? '' : empDept,
           },
         ],
         item: selectedItem,
@@ -2235,7 +2257,9 @@ export function GearIssueTab({
                           ? '관리직 사원 검색 *'
                           : issueTargetMode === 'MULTI'
                             ? '사원 검색 (다중 체크 · 직전사이즈 자동)'
-                            : '사원 검색 *'}
+                            : reason === LOSS_EMP_NAME
+                              ? '사원 검색 (분실 시 선택)'
+                              : '사원 검색 *'}
                       </label>
                       {txType === 'ISSUE' && issueTargetMode === 'MULTI' && (
                         <button
@@ -2253,7 +2277,7 @@ export function GearIssueTab({
                         type="text"
                         placeholder={
                           txType === 'INBOUND'
-                            ? '관리직 사번·성명·부서 검색 (★ 상단)'
+                            ? '당진1공장·안전경영팀 관리직 검색'
                             : '사번·성명·사업장·부서·직군 검색'
                         }
                         value={empKeyword}
@@ -2280,7 +2304,7 @@ export function GearIssueTab({
                   {filteredEmployeeCandidates.length === 0 ? (
                     <div className="flex h-full items-center justify-center px-3 text-[11px] text-slate-400">
                       {txType === 'INBOUND'
-                        ? '조건에 맞는 관리직 재직 사원이 없습니다.'
+                        ? '당진1공장·안전경영팀 관리직 재직 사원이 없습니다.'
                         : '검색된 재직 사원이 없습니다.'}
                     </div>
                   ) : (
@@ -2483,12 +2507,14 @@ export function GearIssueTab({
               ) : (
                 <span className="text-[11px] text-slate-500">
                   {txType === 'INBOUND'
-                    ? '목록에서 관리직 사원을 선택하면 이름 · 사번 · 부서가 확정됩니다.'
+                    ? '목록에서 당진1공장·안전경영팀 관리직 사원을 선택하면 이름 · 사번 · 부서가 확정됩니다.'
                     : issueTargetMode === 'MULTI'
                       ? '지급할 사원을 1명 이상 체크해 주세요.'
                       : issueTargetMode === 'GROUP'
                         ? '일괄 지급할 공장 또는 부서를 선택해 주세요.'
-                        : '목록에서 사원을 선택하면 이름 · 사번 · 부서가 확정됩니다.'}
+                        : reason === LOSS_EMP_NAME
+                          ? '사원 미선택 시 사원정보에 [분실]로 기록되어 재고가 차감됩니다.'
+                          : '목록에서 사원을 선택하면 이름 · 사번 · 부서가 확정됩니다.'}
                 </span>
               )}
               {(empNo || empKeyword || selectedEmpNos.length > 0) && (
@@ -2604,7 +2630,7 @@ export function GearIssueTab({
                 onChange={(e) => setReason(e.target.value)}
                 className={inputClass}
               >
-                {TX_REASONS[txType].map((r) => (
+                {(txType === 'ISSUE' ? issueReasonOptions : TX_REASONS[txType]).map((r) => (
                   <option key={r} value={r}>
                     {r}
                   </option>
@@ -2844,60 +2870,65 @@ export function GearIssueTab({
                   </div>
                 </div>
 
-                <ul className="max-h-44 space-y-1.5 overflow-y-auto text-xs">
+                <ul className="max-h-[360px] space-y-1.5 overflow-y-auto text-xs">
                   {txs.length === 0 ? (
                     <li className="rounded-lg border border-dashed border-slate-200 py-4 text-center text-slate-400">
                       등록된 처리 이력이 없습니다. (0건)
                     </li>
                   ) : (
-                    txs.map((t) => (
-                      <li
-                        key={t.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
-                      >
-                        <div className="space-y-0.5 text-slate-800">
-                          <div>
-                            <span className="mr-2 font-mono text-[11px] text-slate-500">
-                              {getKstDateString(t.txDate)}
-                            </span>
-                            <span className="font-semibold text-slate-900">
-                              {t.empName || '-'} {t.empNo ? `(${t.empNo})` : ''}
-                            </span>
-                            <span className="mx-1.5 text-slate-400">/</span>
-                            <span>
-                              {t.itemName} · {t.sizeLabel} · {t.qty}개
-                            </span>
-                            <span className="ml-2 text-[11px] text-slate-500">[{t.reason}]</span>
-                          </div>
-                          {t.memo && (
-                            <div className="text-[11px] font-medium text-amber-800">
-                              메모: {t.memo}
+                    txs.map((t) => {
+                      const isLossTx = t.empNo.trim() === LOSS_EMP_NO
+                      return (
+                        <li
+                          key={t.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+                        >
+                          <div className="space-y-0.5 text-slate-800">
+                            <div>
+                              <span className="mr-2 font-mono text-[11px] text-slate-500">
+                                {getKstDateString(t.txDate)}
+                              </span>
+                              <span className="font-semibold text-slate-900">
+                                {isLossTx
+                                  ? LOSS_EMP_NAME
+                                  : `${t.empName || '-'} ${t.empNo ? `(${t.empNo})` : ''}`}
+                              </span>
+                              <span className="mx-1.5 text-slate-400">/</span>
+                              <span>
+                                {t.itemName} · {t.sizeLabel} · {t.qty}개
+                              </span>
+                              <span className="ml-2 text-[11px] text-slate-500">[{t.reason}]</span>
                             </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                              t.txType === 'ISSUE'
-                                ? 'bg-sky-100 text-sky-800'
-                                : 'bg-teal-100 text-teal-800'
-                            }`}
-                          >
-                            {t.txType === 'ISSUE' ? '지급' : '입고'}
-                          </span>
-                          {txManageMode && (
-                            <button
-                              type="button"
-                              onClick={() => onRequestDeleteTx(t)}
-                              className="inline-flex items-center gap-0.5 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                            {t.memo && (
+                              <div className="text-[11px] font-medium text-amber-800">
+                                메모: {t.memo}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                t.txType === 'ISSUE'
+                                  ? 'bg-sky-100 text-sky-800'
+                                  : 'bg-teal-100 text-teal-800'
+                              }`}
                             >
-                              <Trash2 className="h-3 w-3" />
-                              삭제
-                            </button>
-                          )}
-                        </div>
-                      </li>
-                    ))
+                              {t.txType === 'ISSUE' ? '지급' : '입고'}
+                            </span>
+                            {txManageMode && (
+                              <button
+                                type="button"
+                                onClick={() => onRequestDeleteTx(t)}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                삭제
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      )
+                    })
                   )}
                 </ul>
               </div>
