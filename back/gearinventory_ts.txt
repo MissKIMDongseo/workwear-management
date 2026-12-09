@@ -54,11 +54,19 @@ export interface EmployeeStatRow {
   details: TxRecord[]
 }
 
+export interface TxRecipient {
+  empNo: string
+  empName: string
+  department?: string
+  workplace?: string
+}
+
 export interface PendingTxConfirm {
   txType: TxTypeKey
   txDate: string
   empNo: string
   empName: string
+  recipients?: TxRecipient[]
   item: ItemEntry
   stockCell: StockCell
   qty: number

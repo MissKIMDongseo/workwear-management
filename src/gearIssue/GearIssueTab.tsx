@@ -17,10 +17,6 @@ import {
   UserCheck,
   Star,
   Download,
-  Building2,
-  CheckSquare,
-  Square,
-  Sparkles,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import {
@@ -33,7 +29,6 @@ import {
   type StockCell,
   type SubGroupKey,
   type TxRecord,
-  type TxRecipient,
   type TxTypeKey,
   WORKWEAR_SIZES,
   SHOE_SIZES,
@@ -67,8 +62,6 @@ export interface RegisteredEmployee {
   isFavorite?: boolean
   isActive?: boolean
 }
-
-type IssueTargetMode = 'SINGLE' | 'MULTI' | 'GROUP'
 
 const LOSS_EMP_NO = 'LOSS'
 const LOSS_EMP_NAME = '분실'
@@ -250,17 +243,12 @@ export function GearIssueTab({
 
   // 지급 · 입고 폼 상태 (한국 시간 기준 오늘 날짜)
   const [txType, setTxType] = useState<TxTypeKey>('ISSUE')
-  const [issueTargetMode, setIssueTargetMode] = useState<IssueTargetMode>('SINGLE')
   const [txDate, setTxDate] = useState<string>(() => getKstDateString())
   const [reason, setReason] = useState(TX_REASONS.ISSUE[0])
   const [empKeyword, setEmpKeyword] = useState('')
   const [empNo, setEmpNo] = useState('')
   const [empName, setEmpName] = useState('')
   const [empDept, setEmpDept] = useState('')
-  const [selectedEmpNos, setSelectedEmpNos] = useState<string[]>([])
-  const [recipientSizeOverrides, setRecipientSizeOverrides] = useState<Record<string, string>>({})
-  const [batchWorkplace, setBatchWorkplace] = useState<string>('ALL')
-  const [batchDepartment, setBatchDepartment] = useState<string>('ALL')
   const [qty, setQty] = useState<number>(1)
   const [statusNote, setStatusNote] = useState('지급완료')
   const [memo, setMemo] = useState('')
@@ -278,72 +266,6 @@ export function GearIssueTab({
       selectedItem?.stocks.find((s) => s.sizeLabel === selectedSize) ?? selectedItem?.stocks[0],
     [selectedItem, selectedSize]
   )
-
-  const resolveItemCategory = useCallback(
-    (tx: TxRecord): CategoryKey | undefined => {
-      if (tx.itemId) {
-        const byId = items.find((i) => i.id === tx.itemId)
-        if (byId) return byId.category
-      }
-      const cleanName = tx.itemName.trim().toLowerCase()
-      if (cleanName) {
-        const byName = items.find((i) => i.itemName.trim().toLowerCase() === cleanName)
-        if (byName) return byName.category
-      }
-      return undefined
-    },
-    [items]
-  )
-
-  // 사번별 최근 지급(ISSUE) 사이즈 맵 (현재 선택 품목 우선, 없으면 같은 분류의 최근 지급 사이즈)
-  const latestIssuedSizeByEmpNo = useMemo(() => {
-    const exactItemMap = new Map<string, { date: string; sizeLabel: string }>()
-    const categoryMap = new Map<string, { date: string; sizeLabel: string }>()
-    const availableSizeSet = new Set(
-      (selectedItem?.stocks ?? []).map((s) => s.sizeLabel.trim())
-    )
-
-    for (const t of txs) {
-      if (t.txType !== 'ISSUE') continue
-      const cleanEmpNo = t.empNo.trim()
-      const cleanSize = t.sizeLabel.trim()
-      if (!cleanEmpNo || !cleanSize) continue
-      if (availableSizeSet.size > 0 && !availableSizeSet.has(cleanSize)) continue
-
-      const kstDate = getKstDateString(t.txDate)
-
-      if (
-        selectedItem &&
-        (t.itemId === selectedItem.id ||
-          t.itemName.trim().toLowerCase() === selectedItem.itemName.trim().toLowerCase())
-      ) {
-        const prevExact = exactItemMap.get(cleanEmpNo)
-        if (!prevExact || kstDate >= prevExact.date) {
-          exactItemMap.set(cleanEmpNo, { date: kstDate, sizeLabel: cleanSize })
-        }
-      }
-
-      const txCategory = resolveItemCategory(t)
-      if (selectedItem && txCategory === selectedItem.category) {
-        const prevCat = categoryMap.get(cleanEmpNo)
-        if (!prevCat || kstDate >= prevCat.date) {
-          categoryMap.set(cleanEmpNo, { date: kstDate, sizeLabel: cleanSize })
-        }
-      }
-    }
-
-    const result = new Map<string, { sizeLabel: string; fromHistory: boolean }>()
-    const allEmpNos = new Set([...exactItemMap.keys(), ...categoryMap.keys()])
-    for (const no of allEmpNos) {
-      const exact = exactItemMap.get(no)
-      const cat = categoryMap.get(no)
-      const chosen = exact ?? cat
-      if (chosen) {
-        result.set(no, { sizeLabel: chosen.sizeLabel, fromHistory: true })
-      }
-    }
-    return result
-  }, [txs, selectedItem, resolveItemCategory])
 
   // Supabase public.employees 테이블에서 사원 목록 조회
   useEffect(() => {
@@ -419,8 +341,6 @@ export function GearIssueTab({
     setEmpNo('')
     setEmpName('')
     setEmpDept('')
-    setSelectedEmpNos([])
-    setRecipientSizeOverrides({})
     setQty(1)
     setMemo('')
   }, [txResetSignal])
@@ -454,34 +374,6 @@ export function GearIssueTab({
     [registeredEmployees]
   )
 
-  const batchWorkplaceOptions = useMemo(() => {
-    const set = new Set<string>()
-    for (const emp of activeEmployees) {
-      const wp = emp.workplace?.trim()
-      if (wp) set.add(wp)
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b))
-  }, [activeEmployees])
-
-  const batchDepartmentOptions = useMemo(() => {
-    const set = new Set<string>()
-    for (const emp of activeEmployees) {
-      if (batchWorkplace !== 'ALL' && emp.workplace.trim() !== batchWorkplace) continue
-      const dept = emp.department?.trim()
-      if (dept) set.add(dept)
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b))
-  }, [activeEmployees, batchWorkplace])
-
-  const groupMatchedEmployees = useMemo(() => {
-    if (batchWorkplace === 'ALL' && batchDepartment === 'ALL') return []
-    return activeEmployees.filter((emp) => {
-      if (batchWorkplace !== 'ALL' && emp.workplace.trim() !== batchWorkplace) return false
-      if (batchDepartment !== 'ALL' && emp.department.trim() !== batchDepartment) return false
-      return true
-    })
-  }, [activeEmployees, batchWorkplace, batchDepartment])
-
   // 재직 사원 대상 검색 (입고 모드 시 당진1공장 & 안전경영팀 관리직만 표시 + 즐겨찾기 상단 정렬)
   const filteredEmployeeCandidates = useMemo(() => {
     const q = empKeyword.trim().toLowerCase()
@@ -514,96 +406,6 @@ export function GearIssueTab({
       return a.empNo.localeCompare(b.empNo)
     })
   }, [activeEmployees, empKeyword, txType])
-
-  const resolveRecipientSize = useCallback(
-    (cleanEmpNo: string) => {
-      const overridden = recipientSizeOverrides[cleanEmpNo]
-      if (overridden) return overridden
-      const hist = latestIssuedSizeByEmpNo.get(cleanEmpNo)
-      if (hist?.sizeLabel) return hist.sizeLabel
-      return selectedSize || selectedItem?.stocks[0]?.sizeLabel || ''
-    },
-    [recipientSizeOverrides, latestIssuedSizeByEmpNo, selectedSize, selectedItem]
-  )
-
-  // 현재 지급/입고 대상 사원 목록 계산
-  const effectiveRecipients = useMemo<TxRecipient[]>(() => {
-    if (txType === 'INBOUND' || issueTargetMode === 'SINGLE') {
-      if (!empNo.trim() || !empName.trim()) return []
-      return [
-        {
-          empNo: empNo.trim(),
-          empName: empName.trim(),
-          department: empDept.trim(),
-        },
-      ]
-    }
-
-    if (issueTargetMode === 'MULTI') {
-      const pickedSet = new Set(selectedEmpNos.map((no) => no.trim()).filter(Boolean))
-      return activeEmployees
-        .filter((emp) => pickedSet.has(emp.empNo.trim()))
-        .map((emp) => ({
-          empNo: emp.empNo.trim(),
-          empName: emp.empName,
-          department: emp.department,
-          workplace: emp.workplace,
-        }))
-    }
-
-    // issueTargetMode === 'GROUP' (공장·부서 일괄)
-    return groupMatchedEmployees.map((emp) => ({
-      empNo: emp.empNo.trim(),
-      empName: emp.empName,
-      department: emp.department,
-      workplace: emp.workplace,
-    }))
-  }, [txType, issueTargetMode, empNo, empName, empDept, selectedEmpNos, activeEmployees, groupMatchedEmployees])
-
-  const totalRequiredQty = useMemo(() => {
-    const safeUnitQty = Math.max(1, Number(qty) || 1)
-    if (txType === 'INBOUND' || issueTargetMode === 'SINGLE') {
-      return safeUnitQty
-    }
-    return effectiveRecipients.length * safeUnitQty
-  }, [txType, issueTargetMode, effectiveRecipients.length, qty])
-
-  // 사이즈별 필요 수량 집계 (다중/일괄 지급 재고 검증용)
-  const requiredQtyBySize = useMemo(() => {
-    const map = new Map<string, number>()
-    const safeUnitQty = Math.max(1, Number(qty) || 1)
-    for (const rec of effectiveRecipients) {
-      const sz = (resolveRecipientSize(rec.empNo.trim()) || selectedSize || '').trim()
-      if (!sz) continue
-      map.set(sz, (map.get(sz) ?? 0) + safeUnitQty)
-    }
-    return map
-  }, [effectiveRecipients, qty, selectedSize, resolveRecipientSize])
-
-  const handleSetRecipientSize = (cleanEmpNo: string, nextSizeLabel: string) => {
-    setRecipientSizeOverrides((prev) => ({
-      ...prev,
-      [cleanEmpNo]: nextSizeLabel,
-    }))
-  }
-
-  // 현재 기준 사이즈(selectedSize)를 모든 다중/일괄 대상 사원에 일괄 적용
-  const handleApplyCurrentSizeToAllRecipients = () => {
-    const targetSize = selectedSize || selectedItem?.stocks[0]?.sizeLabel
-    if (!targetSize || effectiveRecipients.length === 0) return
-
-    setRecipientSizeOverrides((prev) => {
-      const next = { ...prev }
-      for (const rec of effectiveRecipients) {
-        next[rec.empNo.trim()] = targetSize
-      }
-      return next
-    })
-    onNotice({
-      ok: true,
-      msg: `대상 ${effectiveRecipients.length}명의 사이즈를 '${targetSize}'로 일괄 설정했습니다. (개별 수정 가능)`,
-    })
-  }
 
   const handleToggleFavoriteEmployee = async (
     e: React.MouseEvent<HTMLButtonElement>,
@@ -639,32 +441,10 @@ export function GearIssueTab({
 
   const handleSelectEmployee = (emp: RegisteredEmployee) => {
     const cleanNo = emp.empNo.trim()
-    if (txType === 'ISSUE' && issueTargetMode === 'MULTI') {
-      setSelectedEmpNos((prev) => {
-        const normalizedPrev = prev.map((n) => n.trim()).filter(Boolean)
-        return normalizedPrev.includes(cleanNo)
-          ? normalizedPrev.filter((no) => no !== cleanNo)
-          : Array.from(new Set([...normalizedPrev, cleanNo]))
-      })
-      return
-    }
     setEmpNo(cleanNo)
     setEmpName(emp.empName)
     setEmpDept(emp.department)
     setEmpKeyword(emp.empName)
-  }
-
-  const handleToggleSelectAllFiltered = () => {
-    const candidateNos = filteredEmployeeCandidates.map((emp) => emp.empNo.trim()).filter(Boolean)
-    const normalizedSelected = selectedEmpNos.map((n) => n.trim())
-    const allChecked =
-      candidateNos.length > 0 && candidateNos.every((no) => normalizedSelected.includes(no))
-
-    if (allChecked) {
-      setSelectedEmpNos(normalizedSelected.filter((no) => !candidateNos.includes(no)))
-    } else {
-      setSelectedEmpNos(Array.from(new Set([...normalizedSelected, ...candidateNos])))
-    }
   }
 
   const handleClearSelectedEmployee = () => {
@@ -672,8 +452,16 @@ export function GearIssueTab({
     setEmpName('')
     setEmpDept('')
     setEmpKeyword('')
-    setSelectedEmpNos([])
-    setRecipientSizeOverrides({})
+  }
+
+  const handleReasonChange = (nextReason: string) => {
+    setReason(nextReason)
+    if (txType === 'ISSUE' && nextReason === LOSS_EMP_NAME) {
+      setEmpNo('')
+      setEmpName('')
+      setEmpDept('')
+      setEmpKeyword('')
+    }
   }
 
   const startEditItem = (item: ItemEntry) => {
@@ -999,9 +787,6 @@ export function GearIssueTab({
     setReason(TX_REASONS[nextType][0])
     setStatusNote(nextType === 'ISSUE' ? '지급완료' : '입고완료')
     if (nextType === 'INBOUND') {
-      setIssueTargetMode('SINGLE')
-      setSelectedEmpNos([])
-      setRecipientSizeOverrides({})
       if (
         empNo &&
         (() => {
@@ -1044,114 +829,49 @@ export function GearIssueTab({
       })
       return
     }
-    if (qty < 1) {
-      onNotice({ ok: false, msg: '1인당 지급/입고 수량은 1 이상이어야 합니다.' })
+    if (Number.isNaN(qty) || qty < 1) {
+      onNotice({ ok: false, msg: '지급/입고 수량은 1 이상이어야 합니다.' })
       return
     }
 
-    // 입고 또는 지급 단일 선택
-    if (txType === 'INBOUND' || issueTargetMode === 'SINGLE') {
-      const isLossSingleIssue = txType === 'ISSUE' && reason === LOSS_EMP_NAME
-      const trimmedEmpNo = empNo.trim() || (isLossSingleIssue ? LOSS_EMP_NO : '')
-      const trimmedEmpName = empName.trim() || (isLossSingleIssue ? LOSS_EMP_NAME : '')
+    const isLossSingleIssue = txType === 'ISSUE' && reason === LOSS_EMP_NAME
+    const trimmedEmpNo = empNo.trim() || (isLossSingleIssue ? LOSS_EMP_NO : '')
+    const trimmedEmpName = empName.trim() || (isLossSingleIssue ? LOSS_EMP_NAME : '')
 
-      if (!trimmedEmpNo || !trimmedEmpName) {
-        onNotice({
-          ok: false,
-          msg:
-            txType === 'INBOUND'
-              ? '관리직 사원 검색 후 목록에서 담당자(동명이인 시 사번 확인)를 선택해 주세요.'
-              : '사원 검색 후 목록에서 사원(동명이인 시 사번 확인)을 선택해 주세요.',
-        })
-        return
-      }
-
-      if (txType === 'ISSUE' && currentStockCell.availableQty < qty) {
-        onNotice({
-          ok: false,
-          msg: `가용 재고가 부족합니다. (${selectedItem.itemName} ${selectedSize} 현재 ${currentStockCell.availableQty}${selectedItem.unit})`,
-        })
-        return
-      }
-
-      const normalizedDate = getKstDateString(txDate)
-      const nextQuantities = computeNextStockQty(currentStockCell, qty, txType)
-      const cleanedMemo = memo.trim()
-
-      onRequestConfirmTx({
-        txType,
-        txDate: normalizedDate,
-        empNo: trimmedEmpNo,
-        empName: trimmedEmpName,
-        recipients: [
-          {
-            empNo: trimmedEmpNo,
-            empName: trimmedEmpName,
-            department: isLossSingleIssue ? '' : empDept,
-          },
-        ],
-        item: selectedItem,
-        stockCell: currentStockCell,
-        qty,
-        reason,
-        statusNote: statusNote.trim() || '처리완료',
-        memo: cleanedMemo,
-        nextQuantities,
-      })
-      return
-    }
-
-    // 지급 다중 선택 / 공장·부서 일괄 지급 (사원별 사이즈 지원 + 사이즈별 재고 합산 검증)
-    if (effectiveRecipients.length === 0) {
+    if (!trimmedEmpNo || !trimmedEmpName) {
       onNotice({
         ok: false,
         msg:
-          issueTargetMode === 'MULTI'
-            ? '다중 지급할 사원을 1명 이상 체크해 주세요.'
-            : '일괄 지급할 공장 또는 부서를 선택해 주세요.',
+          txType === 'INBOUND'
+            ? '관리직 사원 검색 후 목록에서 담당자(동명이인 시 사번 확인)를 선택해 주세요.'
+            : '사원 검색 후 목록에서 사원(동명이인 시 사번 확인)을 선택해 주세요.',
       })
       return
     }
 
-    for (const [szLabel, neededQty] of requiredQtyBySize.entries()) {
-      const stockForSize = selectedItem.stocks.find((s) => s.sizeLabel === szLabel)
-      const avail = stockForSize?.availableQty ?? 0
-      if (avail < neededQty) {
-        onNotice({
-          ok: false,
-          msg: `'${szLabel}' 사이즈 가용 재고가 부족합니다. (필요 ${neededQty}${selectedItem.unit} / 현재고 ${avail}${selectedItem.unit})`,
-        })
-        return
-      }
+    if (txType === 'ISSUE' && currentStockCell.availableQty < qty) {
+      onNotice({
+        ok: false,
+        msg: `가용 재고가 부족합니다. (${selectedItem.itemName} ${selectedSize} 현재 ${currentStockCell.availableQty}${selectedItem.unit})`,
+      })
+      return
     }
 
     const normalizedDate = getKstDateString(txDate)
-    const nextQuantities = computeNextStockQty(currentStockCell, totalRequiredQty, 'ISSUE')
-    const groupTag =
-      issueTargetMode === 'GROUP'
-        ? `[${batchWorkplace === 'ALL' ? '전체공장' : batchWorkplace}${
-            batchDepartment === 'ALL' ? '' : `·${batchDepartment}`
-          } 일괄]`
-        : `[다중지급 ${effectiveRecipients.length}명]`
-    const mergedMemo = memo.trim() ? `${groupTag} ${memo.trim()}` : groupTag
-
-    const primaryEmp = effectiveRecipients[0]
+    const nextQuantities = computeNextStockQty(currentStockCell, qty, txType)
+    const cleanedMemo = memo.trim()
 
     onRequestConfirmTx({
-      txType: 'ISSUE',
+      txType,
       txDate: normalizedDate,
-      empNo: primaryEmp.empNo,
-      empName:
-        effectiveRecipients.length > 1
-          ? `${primaryEmp.empName} 외 ${effectiveRecipients.length - 1}명`
-          : primaryEmp.empName,
-      recipients: effectiveRecipients,
+      empNo: trimmedEmpNo,
+      empName: trimmedEmpName,
       item: selectedItem,
       stockCell: currentStockCell,
       qty,
       reason,
-      statusNote: statusNote.trim() || '지급완료',
-      memo: mergedMemo,
+      statusNote: statusNote.trim() || '처리완료',
+      memo: cleanedMemo,
       nextQuantities,
     })
   }
@@ -2097,427 +1817,156 @@ export function GearIssueTab({
             </button>
           </div>
 
-          {/* 지급 시 단일 선택 / 다중 선택 / 공장·부서 일괄 전환 */}
-          {txType === 'ISSUE' && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200/80 bg-white/75 px-3 py-2 text-xs">
-              <span className="font-semibold text-slate-700">지급 대상 방식</span>
-              <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
-                {(
-                  [
-                    ['SINGLE', '단일 선택'],
-                    ['MULTI', '다중 선택'],
-                    ['GROUP', '공장·부서 일괄'],
-                  ] as const
-                ).map(([modeKey, modeLabel]) => (
-                  <button
-                    key={modeKey}
-                    type="button"
-                    onClick={() => setIssueTargetMode(modeKey)}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
-                      issueTargetMode === modeKey
-                        ? 'bg-sky-600 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {modeLabel}
-                  </button>
-                ))}
+          {/* 처리 일자 + 단일 사원 선택 */}
+          <div className="space-y-2.5 rounded-xl border border-slate-200/90 bg-white/85 p-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  처리 일자 (KST)
+                </label>
+                <input
+                  type="date"
+                  value={txDate}
+                  onChange={(e) => setTxDate(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  {txType === 'INBOUND'
+                    ? '관리직 사원 검색 *'
+                    : reason === LOSS_EMP_NAME
+                      ? '사원 검색 (분실 시 선택)'
+                      : '사원 검색 *'}
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder={
+                      txType === 'INBOUND'
+                        ? '당진1공장·안전경영팀 관리직 검색'
+                        : '사번·성명·사업장·부서·직군 검색'
+                    }
+                    value={empKeyword}
+                    onChange={(e) => {
+                      setEmpKeyword(e.target.value)
+                      if (empName && e.target.value.trim() !== empName) {
+                        setEmpNo('')
+                        setEmpName('')
+                        setEmpDept('')
+                      }
+                    }}
+                    className={`${inputClass} pl-8`}
+                  />
+                </div>
               </div>
             </div>
-          )}
 
-          {/* 처리 일자 + 사원 선택(단일 / 다중 / 공장·부서 일괄) */}
-          <div className="space-y-2.5 rounded-xl border border-slate-200/90 bg-white/85 p-3">
-            {txType === 'ISSUE' && issueTargetMode === 'GROUP' ? (
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
-                      처리 일자 (KST)
-                    </label>
-                    <input
-                      type="date"
-                      value={txDate}
-                      onChange={(e) => setTxDate(e.target.value)}
-                      className={inputClass}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
-                      공장(사업장)
-                    </label>
-                    <select
-                      value={batchWorkplace}
-                      onChange={(e) => {
-                        setBatchWorkplace(e.target.value)
-                        setBatchDepartment('ALL')
-                      }}
-                      className={inputClass}
-                    >
-                      <option value="ALL">전체 공장</option>
-                      {batchWorkplaceOptions.map((wp) => (
-                        <option key={wp} value={wp}>
-                          {wp}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
-                      부서
-                    </label>
-                    <select
-                      value={batchDepartment}
-                      onChange={(e) => setBatchDepartment(e.target.value)}
-                      className={inputClass}
-                    >
-                      <option value="ALL">전체 부서</option>
-                      {batchDepartmentOptions.map((dept) => (
-                        <option key={dept} value={dept}>
-                          {dept}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+            {/* 검색 후보 목록 (항상 5칸 높이 고정) */}
+            <div className="h-[162px] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70">
+              {filteredEmployeeCandidates.length === 0 ? (
+                <div className="flex h-full items-center justify-center px-3 text-[11px] text-slate-400">
+                  {txType === 'INBOUND'
+                    ? '당진1공장·안전경영팀 관리직 재직 사원이 없습니다.'
+                    : '검색된 재직 사원이 없습니다.'}
                 </div>
-
-                <div className="max-h-[240px] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70">
-                  {groupMatchedEmployees.length === 0 ? (
-                    <div className="flex h-28 items-center justify-center px-3 text-[11px] text-slate-400">
-                      공장 또는 부서를 선택하면 해당 재직 사원 목록이 표시됩니다.
-                    </div>
-                  ) : (
-                    <ul className="divide-y divide-slate-200/80 text-xs">
-                      {groupMatchedEmployees.map((emp) => {
-                        const cleanNo = emp.empNo.trim()
-                        const assignedSize = resolveRecipientSize(cleanNo)
-                        const hasHist = Boolean(latestIssuedSizeByEmpNo.get(cleanNo)?.fromHistory)
-                        return (
-                          <li
-                            key={emp.id ?? emp.empNo}
-                            className="flex h-9 items-center justify-between gap-2 px-3"
-                          >
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <Building2 className="h-3.5 w-3.5 shrink-0 text-sky-600" />
-                              <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-800">
-                                {cleanNo}
-                              </span>
-                              <span className="shrink-0 font-semibold text-slate-900">
-                                {emp.empName}
-                              </span>
-                              <span className="truncate text-[11px] text-slate-500">
-                                {emp.department || emp.workplace}
-                              </span>
-                              {hasHist && !recipientSizeOverrides[cleanNo] && (
-                                <span
-                                  title="직전 지급 이력 기반 자동 세팅"
-                                  className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-semibold text-emerald-800"
-                                >
-                                  직전
-                                </span>
-                              )}
-                            </div>
-
-                            <select
-                              value={assignedSize}
-                              onChange={(e) => handleSetRecipientSize(cleanNo, e.target.value)}
-                              className="h-6 shrink-0 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-semibold text-slate-800 focus:border-sky-500 focus:outline-none"
-                            >
-                              {(selectedItem?.stocks ?? []).map((s) => (
-                                <option key={s.sizeLabel} value={s.sizeLabel}>
-                                  {s.sizeLabel} ({s.availableQty})
-                                </option>
-                              ))}
-                            </select>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
-                      처리 일자 (KST)
-                    </label>
-                    <input
-                      type="date"
-                      value={txDate}
-                      onChange={(e) => setTxDate(e.target.value)}
-                      className={inputClass}
-                    />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex items-center justify-between">
-                      <label className="block text-xs font-medium text-slate-700">
-                        {txType === 'INBOUND'
-                          ? '관리직 사원 검색 *'
-                          : issueTargetMode === 'MULTI'
-                            ? '사원 검색 (다중 체크 · 직전사이즈 자동)'
-                            : reason === LOSS_EMP_NAME
-                              ? '사원 검색 (분실 시 선택)'
-                              : '사원 검색 *'}
-                      </label>
-                      {txType === 'ISSUE' && issueTargetMode === 'MULTI' && (
-                        <button
-                          type="button"
-                          onClick={handleToggleSelectAllFiltered}
-                          className="text-[11px] font-semibold text-sky-700 hover:underline"
+              ) : (
+                <ul className="divide-y divide-slate-200/80 text-xs">
+                  {filteredEmployeeCandidates.map((emp) => {
+                    const cleanNo = emp.empNo.trim()
+                    const isPicked = empNo.trim() === cleanNo
+                    const favActive = Boolean(emp.isFavorite)
+                    return (
+                      <li key={emp.id ?? emp.empNo}>
+                        <div
+                          onClick={() => handleSelectEmployee(emp)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              handleSelectEmployee(emp)
+                            }
+                          }}
+                          className={`flex h-8 w-full cursor-pointer items-center justify-between px-3 text-left transition ${
+                            isPicked
+                              ? 'bg-blue-100/80 font-semibold text-blue-950'
+                              : 'hover:bg-white'
+                          }`}
                         >
-                          검색결과 전체 선택/해제
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
-                      <input
-                        type="text"
-                        placeholder={
-                          txType === 'INBOUND'
-                            ? '당진1공장·안전경영팀 관리직 검색'
-                            : '사번·성명·사업장·부서·직군 검색'
-                        }
-                        value={empKeyword}
-                        onChange={(e) => {
-                          setEmpKeyword(e.target.value)
-                          if (
-                            issueTargetMode === 'SINGLE' &&
-                            empName &&
-                            e.target.value.trim() !== empName
-                          ) {
-                            setEmpNo('')
-                            setEmpName('')
-                            setEmpDept('')
-                          }
-                        }}
-                        className={`${inputClass} pl-8`}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 검색 후보 목록 (항상 5칸 높이 고정) */}
-                <div className="h-[162px] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70">
-                  {filteredEmployeeCandidates.length === 0 ? (
-                    <div className="flex h-full items-center justify-center px-3 text-[11px] text-slate-400">
-                      {txType === 'INBOUND'
-                        ? '당진1공장·안전경영팀 관리직 재직 사원이 없습니다.'
-                        : '검색된 재직 사원이 없습니다.'}
-                    </div>
-                  ) : (
-                    <ul className="divide-y divide-slate-200/80 text-xs">
-                      {filteredEmployeeCandidates.map((emp) => {
-                        const cleanNo = emp.empNo.trim()
-                        const isMulti = txType === 'ISSUE' && issueTargetMode === 'MULTI'
-                        const isChecked = selectedEmpNos.map((n) => n.trim()).includes(cleanNo)
-                        const isPicked = !isMulti && empNo.trim() === cleanNo
-                        const favActive = Boolean(emp.isFavorite)
-                        const histSize = latestIssuedSizeByEmpNo.get(cleanNo)?.sizeLabel
-                        return (
-                          <li key={emp.id ?? emp.empNo}>
-                            <div
-                              onClick={() => handleSelectEmployee(emp)}
-                              role="button"
-                              tabIndex={0}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault()
-                                  handleSelectEmployee(emp)
-                                }
-                              }}
-                              className={`flex h-8 w-full cursor-pointer items-center justify-between px-3 text-left transition ${
-                                isPicked || isChecked
-                                  ? 'bg-blue-100/80 font-semibold text-blue-950'
-                                  : 'hover:bg-white'
-                              }`}
-                            >
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                {isMulti && (
-                                  <span className="shrink-0 text-sky-700">
-                                    {isChecked ? (
-                                      <CheckSquare className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <Square className="h-3.5 w-3.5 text-slate-400" />
-                                    )}
-                                  </span>
-                                )}
-                                {txType === 'INBOUND' && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => handleToggleFavoriteEmployee(e, emp.empNo)}
-                                    title={favActive ? '즐겨찾기 해제' : '즐겨찾기 지정'}
-                                    className="shrink-0 rounded p-0.5 hover:bg-amber-100/70"
-                                  >
-                                    <Star
-                                      className={`h-3.5 w-3.5 ${
-                                        favActive
-                                          ? 'fill-amber-400 text-amber-400'
-                                          : 'text-slate-300 hover:text-amber-300'
-                                      }`}
-                                    />
-                                  </button>
-                                )}
-                                <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-800">
-                                  {cleanNo}
-                                </span>
-                                <span className="shrink-0 font-semibold text-slate-900">
-                                  {emp.empName}
-                                </span>
-                                <span className="shrink-0 text-[11px] text-slate-500">
-                                  {emp.workplace}
-                                </span>
-                                <span className="truncate text-[11px] text-slate-600">
-                                  {emp.department}
-                                </span>
-                              </div>
-
-                              <div className="ml-2 flex shrink-0 items-center gap-1.5">
-                                {isMulti && histSize && (
-                                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                                    직전 {histSize}
-                                  </span>
-                                )}
-                                {emp.jobGroup && (
-                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
-                                    {emp.jobGroup}
-                                  </span>
-                                )}
-                                <span className="text-[11px] font-semibold text-blue-700">
-                                  {isMulti
-                                    ? isChecked
-                                      ? '포함'
-                                      : '선택'
-                                    : isPicked
-                                      ? '선택됨'
-                                      : '선택'}
-                                </span>
-                              </div>
-                            </div>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  )}
-                </div>
-
-                {/* 다중 선택 시 체크된 대상자별 사이즈 지정 리스트 */}
-                {txType === 'ISSUE' &&
-                  issueTargetMode === 'MULTI' &&
-                  effectiveRecipients.length > 0 && (
-                    <div className="max-h-36 overflow-y-auto rounded-lg border border-sky-200 bg-sky-50/50 p-2">
-                      <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-semibold text-slate-700">
-                        <span>선택된 사원별 지급 사이즈 ({effectiveRecipients.length}명)</span>
-                        <span className="text-[10px] text-slate-500">
-                          직전 지급 이력 자동 반영 · 개별 변경 가능
-                        </span>
-                      </div>
-                      <ul className="divide-y divide-sky-100 rounded-md border border-sky-100 bg-white text-xs">
-                        {effectiveRecipients.map((rec) => {
-                          const cleanRecNo = rec.empNo.trim()
-                          const assignedSize = resolveRecipientSize(cleanRecNo)
-                          const fromHist = Boolean(
-                            latestIssuedSizeByEmpNo.get(cleanRecNo)?.fromHistory
-                          )
-                          const hasOverride = Boolean(recipientSizeOverrides[cleanRecNo])
-                          return (
-                            <li
-                              key={cleanRecNo}
-                              className="flex items-center justify-between gap-2 px-2.5 py-1.5"
-                            >
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                <span className="font-mono text-[11px] text-slate-600">
-                                  {cleanRecNo}
-                                </span>
-                                <span className="font-semibold text-slate-900">
-                                  {rec.empName}
-                                </span>
-                                {rec.department && (
-                                  <span className="truncate text-[11px] text-slate-500">
-                                    {rec.department}
-                                  </span>
-                                )}
-                                {fromHist && !hasOverride && (
-                                  <span className="rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-semibold text-emerald-800">
-                                    직전
-                                  </span>
-                                )}
-                              </div>
-
-                              <select
-                                value={assignedSize}
-                                onChange={(e) => handleSetRecipientSize(cleanRecNo, e.target.value)}
-                                className="h-6 shrink-0 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-semibold text-slate-800 focus:border-sky-500 focus:outline-none"
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {txType === 'INBOUND' && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleToggleFavoriteEmployee(e, emp.empNo)}
+                                title={favActive ? '즐겨찾기 해제' : '즐겨찾기 지정'}
+                                className="shrink-0 rounded p-0.5 hover:bg-amber-100/70"
                               >
-                                {(selectedItem?.stocks ?? []).map((s) => (
-                                  <option key={s.sizeLabel} value={s.sizeLabel}>
-                                    {s.sizeLabel} (재고 {s.availableQty})
-                                  </option>
-                                ))}
-                              </select>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    </div>
-                  )}
-              </>
-            )}
+                                <Star
+                                  className={`h-3.5 w-3.5 ${
+                                    favActive
+                                      ? 'fill-amber-400 text-amber-400'
+                                      : 'text-slate-300 hover:text-amber-300'
+                                  }`}
+                                />
+                              </button>
+                            )}
+                            <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-800">
+                              {cleanNo}
+                            </span>
+                            <span className="shrink-0 font-semibold text-slate-900">
+                              {emp.empName}
+                            </span>
+                            <span className="shrink-0 text-[11px] text-slate-500">
+                              {emp.workplace}
+                            </span>
+                            <span className="truncate text-[11px] text-slate-600">
+                              {emp.department}
+                            </span>
+                          </div>
+
+                          <div className="ml-2 flex shrink-0 items-center gap-1.5">
+                            {emp.jobGroup && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
+                                {emp.jobGroup}
+                              </span>
+                            )}
+                            <span className="text-[11px] font-semibold text-blue-700">
+                              {isPicked ? '선택됨' : '선택'}
+                            </span>
+                          </div>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
 
             {/* 최종 선택된 대상 요약 */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-              {effectiveRecipients.length > 0 ? (
+              {empNo && empName ? (
                 <div className="flex flex-wrap items-center gap-2 text-slate-800">
                   <UserCheck className="h-4 w-4 text-blue-600" />
-                  {effectiveRecipients.length === 1 ? (
-                    <>
-                      <span className="font-bold text-slate-900">
-                        {effectiveRecipients[0].empName}
-                      </span>
-                      <span className="font-mono text-[11px] text-blue-800">
-                        ({effectiveRecipients[0].empNo})
-                      </span>
-                      {effectiveRecipients[0].department && (
-                        <span className="rounded bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
-                          {effectiveRecipients[0].department}
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-bold text-slate-900">
-                        총 {effectiveRecipients.length}명 대상
-                      </span>
-                      <span className="rounded bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-900">
-                        총 필요 {totalRequiredQty}
-                        {selectedItem?.unit ?? '개'}
-                      </span>
-                      <span className="text-[11px] text-slate-600">
-                        (
-                        {Array.from(requiredQtyBySize.entries())
-                          .map(([sz, n]) => `${sz}: ${n}`)
-                          .join(', ')}
-                        )
-                      </span>
-                    </>
+                  <span className="font-bold text-slate-900">{empName}</span>
+                  <span className="font-mono text-[11px] text-blue-800">({empNo})</span>
+                  {empDept && (
+                    <span className="rounded bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
+                      {empDept}
+                    </span>
                   )}
                 </div>
               ) : (
                 <span className="text-[11px] text-slate-500">
                   {txType === 'INBOUND'
                     ? '목록에서 당진1공장·안전경영팀 관리직 사원을 선택하면 이름 · 사번 · 부서가 확정됩니다.'
-                    : issueTargetMode === 'MULTI'
-                      ? '지급할 사원을 1명 이상 체크해 주세요.'
-                      : issueTargetMode === 'GROUP'
-                        ? '일괄 지급할 공장 또는 부서를 선택해 주세요.'
-                        : reason === LOSS_EMP_NAME
-                          ? '사원 미선택 시 사원정보에 [분실]로 기록되어 재고가 차감됩니다.'
-                          : '목록에서 사원을 선택하면 이름 · 사번 · 부서가 확정됩니다.'}
+                    : reason === LOSS_EMP_NAME
+                      ? '사원 미선택 시 사원정보에 [분실]로 기록되어 재고가 차감됩니다.'
+                      : '목록에서 사원을 선택하면 이름 · 사번 · 부서가 확정됩니다.'}
                 </span>
               )}
-              {(empNo || empKeyword || selectedEmpNos.length > 0) && (
+              {(empNo || empKeyword) && (
                 <button
                   type="button"
                   onClick={handleClearSelectedEmployee}
@@ -2542,7 +1991,6 @@ export function GearIssueTab({
                     if (nextItem) {
                       setSelectedItemId(nextItem.id)
                       setSelectedSize(nextItem.stocks[0]?.sizeLabel ?? '')
-                      setRecipientSizeOverrides({})
                     }
                   }}
                   className={`${inputClass} flex-1`}
@@ -2574,22 +2022,7 @@ export function GearIssueTab({
               </div>
             </div>
             <div>
-              <div className="mb-1 flex items-center justify-between gap-1">
-                <label className="block text-xs font-medium text-slate-700">기준 사이즈</label>
-                {txType === 'ISSUE' &&
-                  issueTargetMode !== 'SINGLE' &&
-                  effectiveRecipients.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleApplyCurrentSizeToAllRecipients}
-                      title="현재 기준 사이즈를 모든 대상자에게 일괄 적용"
-                      className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-sky-700 hover:underline"
-                    >
-                      <Sparkles className="h-2.5 w-2.5" />
-                      전체 일괄적용
-                    </button>
-                  )}
-              </div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">사이즈</label>
               <select
                 value={selectedSize}
                 onChange={(e) => setSelectedSize(e.target.value)}
@@ -2607,11 +2040,7 @@ export function GearIssueTab({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                {txType === 'ISSUE' && issueTargetMode !== 'SINGLE'
-                  ? `1인당 수량 (합계 ${totalRequiredQty})`
-                  : '수량'}
-              </label>
+              <label className="mb-1 block text-xs font-medium text-slate-700">수량</label>
               <input
                 type="number"
                 min={1}
@@ -2627,7 +2056,7 @@ export function GearIssueTab({
               <label className="mb-1 block text-xs font-medium text-slate-700">사유</label>
               <select
                 value={reason}
-                onChange={(e) => setReason(e.target.value)}
+                onChange={(e) => handleReasonChange(e.target.value)}
                 className={inputClass}
               >
                 {(txType === 'ISSUE' ? issueReasonOptions : TX_REASONS[txType]).map((r) => (
@@ -2667,9 +2096,6 @@ export function GearIssueTab({
             }`}
           >
             ✓ 등록 및 재고 반영
-            {txType === 'ISSUE' && issueTargetMode !== 'SINGLE'
-              ? ` (${effectiveRecipients.length}명 · 총 ${totalRequiredQty}${selectedItem?.unit ?? '개'})`
-              : ''}
           </button>
         </form>
 
